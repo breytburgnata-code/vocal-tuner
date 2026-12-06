@@ -1,0 +1,413 @@
+
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Vocal Tuner</title>
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: #101827;
+  color: #fff;
+  font-family: Arial, sans-serif;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 20px;
+}
+
+.tuner {
+  width: 100%;
+  max-width: 620px;
+  text-align: center;
+  padding: 35px 25px;
+  background: #182438;
+  border: 1px solid #2b3b52;
+  border-radius: 22px;
+  box-shadow: 0 20px 60px #0005;
+}
+
+h1 { margin: 0 0 8px; font-size: 30px; }
+.subtitle { color: #9aabc0; font-size: 13px; letter-spacing: 2px; }
+
+.note {
+  font-size: 76px;
+  font-weight: bold;
+  margin-top: 35px;
+  color: #55d6a0;
+  min-height: 90px;
+}
+
+.frequency {
+  color: #a9b8cc;
+  font-size: 22px;
+}
+
+.message {
+  margin: 20px 0;
+  font-size: 17px;
+  color: #55d6a0;
+  min-height: 24px;
+}
+
+.gauge {
+  position: relative;
+  height: 12px;
+  border-radius: 20px;
+  background: linear-gradient(
+    to right,
+    #e9a34e,
+    #607c91 43%,
+    #55d6a0 50%,
+    #607c91 57%,
+    #e9a34e
+  );
+  margin: 35px 0 12px;
+}
+
+.needle {
+  position: absolute;
+  top: -9px;
+  left: 50%;
+  width: 4px;
+  height: 30px;
+  background: white;
+  border-radius: 5px;
+  transform: translateX(-50%);
+  transition: left .1s;
+}
+
+.labels {
+  display: flex;
+  justify-content: space-between;
+  color: #9aabc0;
+  font-size: 12px;
+}
+
+.details {
+  display: flex;
+  justify-content: space-around;
+  gap: 12px;
+  background: #101827;
+  border-radius: 12px;
+  padding: 18px 8px;
+  margin: 28px 0;
+}
+
+.details span { display: block; color: #9aabc0; font-size: 12px; }
+.details strong { display: block; margin-top: 7px; font-size: 19px; }
+
+button {
+  border: 0;
+  border-radius: 10px;
+  padding: 15px 24px;
+  font-size: 14px;
+  font-weight: bold;
+  cursor: pointer;
+  margin: 5px;
+}
+
+#start {
+  background: #55d6a0;
+  color: #10251f;
+}
+
+#stop {
+  background: #334155;
+  color: white;
+}
+
+button:disabled { opacity: .45; cursor: default; }
+
+.hint {
+  color: #9aabc0;
+  font-size: 13px;
+  line-height: 1.6;
+  margin-top: 20px;
+}
+
+@media(max-width:480px) {
+  .tuner { padding: 28px 16px; }
+  .note { font-size: 64px; }
+  .details { gap: 5px; }
+  .details strong { font-size: 16px; }
+}
+</style>
+</head>
+
+<body>
+<div class="tuner">
+  <h1>Vocal Tuner</h1>
+  <div class="subtitle">REAL-TIME VOICE TUNER</div>
+
+  <div class="note" id="note">—</div>
+  <div class="frequency" id="frequency">0.0 Hz</div>
+  <div class="message" id="message">Натисніть кнопку та заспівайте</div>
+
+  <div class="gauge">
+    <div class="needle" id="needle"></div>
+  </div>
+  <div class="labels">
+    <span>Нижче</span>
+    <span>Точно</span>
+    <span>Вище</span>
+  </div>
+
+  <div class="details">
+    <div>
+      <span>Відхилення</span>
+      <strong id="cents">—</strong>
+    </div>
+    <div>
+      <span>Октава</span>
+      <strong id="octave">—</strong>
+    </div>
+    <div>
+      <span>Сигнал</span>
+      <strong id="signal">—</strong>
+    </div>
+  </div>
+
+  <button id="start">УВІМКНУТИ МІКРОФОН</button>
+  <button id="stop" disabled>ЗУПИНИТИ</button>
+
+  <div class="hint" id="status">
+    Для роботи тюнера дозвольте доступ до мікрофона.
+    Співайте одну ноту рівним голосом.
+  </div>
+</div>
+
+<script>
+let audioContext;
+let stream;
+let analyser;
+let data;
+let animationId;
+let running = false;
+
+const $ = id => document.getElementById(id);
+
+const noteNames = [
+  "C", "C#", "D", "D#", "E", "F",
+  "F#", "G", "G#", "A", "A#", "B"
+];
+
+// Визначення частоти методом YIN
+function detectPitch(buffer, sampleRate) {
+  const size = buffer.length;
+  let rms = 0;
+
+  for (let i = 0; i < size; i++) {
+    rms += buffer[i] * buffer[i];
+  }
+
+  rms = Math.sqrt(rms / size);
+
+  if (rms < 0.012) return null;
+
+  const minFreq = 70;
+  const maxFreq = 1000;
+  const minTau = Math.floor(sampleRate / maxFreq);
+  const maxTau = Math.min(
+    Math.floor(sampleRate / minFreq),
+    Math.floor(size / 2) - 1
+  );
+
+  const difference = new Float32Array(maxTau + 1);
+  const cmnd = new Float32Array(maxTau + 1);
+
+  for (let tau = minTau; tau <= maxTau; tau++) {
+    let sum = 0;
+
+    for (let i = 0; i < size / 2; i++) {
+      const delta = buffer[i] - buffer[i + tau];
+      sum += delta * delta;
+    }
+
+    difference[tau] = sum;
+  }
+
+  let runningSum = 0;
+  cmnd[0] = 1;
+
+  for (let tau = 1; tau <= maxTau; tau++) {
+    runningSum += difference[tau];
+    cmnd[tau] = runningSum > 0
+      ? difference[tau] * tau / runningSum
+      : 1;
+  }
+
+  const threshold = 0.15;
+  let tauEstimate = -1;
+
+  for (let tau = minTau; tau <= maxTau; tau++) {
+    if (cmnd[tau] < threshold) {
+      while (
+        tau + 1 <= maxTau &&
+        cmnd[tau + 1] < cmnd[tau]
+      ) {
+        tau++;
+      }
+      tauEstimate = tau;
+      break;
+    }
+  }
+
+  if (tauEstimate === -1) return null;
+
+  // Уточнення частоти
+  const x0 = tauEstimate > 1 ? tauEstimate - 1 : tauEstimate;
+  const x2 = tauEstimate < maxTau ? tauEstimate + 1 : tauEstimate;
+
+  const s0 = cmnd[x0];
+  const s1 = cmnd[tauEstimate];
+  const s2 = cmnd[x2];
+
+  let shift = 0;
+  const denominator = 2 * (2 * s1 - s2 - s0);
+
+  if (Math.abs(denominator) > 0.000001) {
+    shift = (s2 - s0) / denominator;
+  }
+
+  const period = tauEstimate + shift;
+  const frequency = sampleRate / period;
+
+  return frequency;
+}
+
+function frequencyToNote(freq) {
+  const midi = 69 + 12 * Math.log2(freq / 440);
+  const nearest = Math.round(midi);
+  const cents = (midi - nearest) * 100;
+
+  return {
+    name: noteNames[(nearest % 12 + 12) % 12],
+    octave: Math.floor(nearest / 12) - 1,
+    cents: cents
+  };
+}
+
+function showPitch(freq) {
+  const result = frequencyToNote(freq);
+  const cents = result.cents;
+
+  $("note").textContent = result.name + result.octave;
+  $("frequency").textContent = freq.toFixed(1) + " Hz";
+  $("cents").textContent =
+    (cents > 0 ? "+" : "") + cents.toFixed(0) + " ¢";
+  $("octave").textContent = result.octave;
+
+  const position = Math.max(0, Math.min(100, 50 + cents));
+  $("needle").style.left = position + "%";
+
+  if (Math.abs(cents) <= 5) {
+    $("message").textContent = "Чудово! Нота звучить точно";
+    $("message").style.color = "#55d6a0";
+  } else if (cents < 0) {
+    $("message").textContent = "Трохи нижче ноти";
+    $("message").style.color = "#e9b15e";
+  } else {
+    $("message").textContent = "Трохи вище ноти";
+    $("message").style.color = "#e9b15e";
+  }
+}
+
+function measure() {
+  if (!running) return;
+
+  analyser.getFloatTimeDomainData(data);
+
+  const frequency = detectPitch(data, audioContext.sampleRate);
+
+  if (frequency && frequency > 70 && frequency < 1000) {
+    showPitch(frequency);
+    $("signal").textContent = "Є звук";
+  } else {
+    $("note").textContent = "—";
+    $("frequency").textContent = "0.0 Hz";
+    $("message").textContent = "Заспівайте одну ноту";
+    $("cents").textContent = "—";
+    $("octave").textContent = "—";
+    $("signal").textContent = "Очікування";
+    $("needle").style.left = "50%";
+  }
+
+  animationId = requestAnimationFrame(measure);
+}
+
+async function startTuner() {
+  try {
+    $("status").textContent = "Запит дозволу на мікрофон...";
+
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false
+      }
+    });
+
+    audioContext = new (window.AudioContext ||
+      window.webkitAudioContext)();
+
+    if (audioContext.state === "suspended") {
+      await audioContext.resume();
+    }
+
+    analyser = audioContext.createAnalyser();
+    analyser.fftSize = 4096;
+    analyser.smoothingTimeConstant = 0;
+
+    const source = audioContext.createMediaStreamSource(stream);
+    source.connect(analyser);
+
+    data = new Float32Array(analyser.fftSize);
+    running = true;
+
+    $("start").disabled = true;
+    $("stop").disabled = false;
+    $("status").textContent = "Мікрофон активний. Співайте!";
+    measure();
+
+  } catch (error) {
+    $("status").textContent =
+      "Не вдалося увімкнути мікрофон: " + error.message;
+  }
+}
+
+async function stopTuner() {
+  running = false;
+  cancelAnimationFrame(animationId);
+
+  if (stream) {
+    stream.getTracks().forEach(track => track.stop());
+    stream = null;
+  }
+
+  if (audioContext) {
+    await audioContext.close();
+    audioContext = null;
+  }
+
+  $("start").disabled = false;
+  $("stop").disabled = true;
+  $("status").textContent = "Мікрофон вимкнений.";
+  $("note").textContent = "—";
+  $("frequency").textContent = "0.0 Hz";
+  $("message").textContent = "Натисніть кнопку та заспівайте";
+  $("cents").textContent = "—";
+  $("octave").textContent = "—";
+  $("signal").textContent = "—";
+  $("needle").style.left = "50%";
+}
+
+$("start").addEventListener("click", startTuner);
+$("stop").addEventListener("click", stopTuner);
+</script>
+</body>
+</html>
